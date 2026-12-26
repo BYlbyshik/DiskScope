@@ -385,15 +385,7 @@
                              ScrollViewer.VerticalScrollBarVisibility="Visible" ScrollViewer.CanContentScroll="True"
                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                              SelectionChanged="ResultSelected" MouseDoubleClick="ResultActivated" PreviewMouseRightButtonDown="SelectContextRow"
-                             AutomationProperties.Name="Результаты сканирования">
-                        <ListBox.ContextMenu>
-                            <ContextMenu x:Name="ResultMenu" Opened="ResultMenuOpened">
-                                <MenuItem x:Name="EnterItem" Header="Перейти в папку" Click="ActivateSelected"/>
-                                <MenuItem x:Name="RevealItem" Header="Показать в Проводнике" Click="RevealSelected"/>
-                                <MenuItem x:Name="CopyItem" Header="Копировать путь" Click="CopySelected"/>
-                            </ContextMenu>
-                        </ListBox.ContextMenu>
-                    </ListBox>
+                             AutomationProperties.Name="Результаты сканирования"/>
                     <TextBlock x:Name="EmptyRows" Grid.Row="3" Text="Результаты появятся после сканирования"
                                TextWrapping="Wrap" Foreground="{StaticResource Muted}" HorizontalAlignment="Center"
                                VerticalAlignment="Center" Margin="18" IsHitTestVisible="False"/>

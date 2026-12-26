@@ -47,6 +47,7 @@ public partial class MainWindow : Window
         scanTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         scanTimer.Tick += (_, _) => Elapsed.Text = FormatTime(scanClock.Elapsed);
         Map.ItemClicked += MapClicked;
+        AttachFileMenus();
         ready = true;
         ScanButton.IsEnabled = false;
     }
@@ -85,6 +86,7 @@ public partial class MainWindow : Window
         if (closing)
             return;
 
+        _ = AddWslChoices(drives);
         Drives.ItemsSource = drives;
         string? systemDrive = Path.GetPathRoot(Environment.SystemDirectory);
         Drives.SelectedItem = drives.FirstOrDefault(drive => StringComparer.OrdinalIgnoreCase.Equals(drive.Path, systemDrive))
@@ -105,6 +107,17 @@ public partial class MainWindow : Window
                 StatusDot.Fill = Brushes.Salmon;
             }
         }
+    }
+
+    private async Task AddWslChoices(DriveChoice[] drives)
+    {
+        string[] distributions = await WslScanner.GetDistributions();
+        if (closing || distributions.Length == 0)
+            return;
+        var selected = Drives.SelectedItem;
+        Drives.ItemsSource = drives.Concat(distributions.Select(name =>
+            new DriveChoice(new WslLocation(name, "/").UncPath, $"WSL · {name}"))).ToArray();
+        Drives.SelectedItem = selected;
     }
 
     private void WindowClosing(object? sender, CancelEventArgs e)
@@ -164,6 +177,14 @@ public partial class MainWindow : Window
         VolumeUsage.Value = 0;
         VolumeUsage.ToolTip = "Доля занятого места на диске";
 
+        if (WslLocation.Parse(path) is { } location)
+        {
+            VolumeTitle.Text = $"Свободно · {location.Distribution}";
+            if (result?.Volume is { } linux)
+                ShowVolume(linux);
+            return;
+        }
+
         string? root = Path.GetPathRoot(path);
         VolumeTitle.Text = string.IsNullOrEmpty(root) || root.Length > 3
             ? "Свободно на диске" : $"Свободно на {root[..2]}";
@@ -184,6 +205,13 @@ public partial class MainWindow : Window
         });
 
         if (closing || revision != volumeRevision || volume is not { Total: > 0 } disk)
+            return;
+        ShowVolume(new(disk.Free, disk.Available, disk.Total));
+    }
+
+    private void ShowVolume(VolumeSpace disk)
+    {
+        if (disk.Total <= 0)
             return;
         VolumeFree.Text = ByteSize.Format(disk.Available);
         VolumeUsage.Value = Math.Clamp(1 - disk.Free / (double)disk.Total, 0, 1);
@@ -207,17 +235,24 @@ public partial class MainWindow : Window
 
     private async Task Scan()
     {
-        if (scanCancellation is not null || targetPath is not { } target)
+        if (fileActionInProgress || scanCancellation is not null || targetPath is not { } target)
             return;
+
+        WslLocation? linux = WslLocation.Parse(target);
+        string label = linux?.DisplayPath ?? target;
+        string[] previousFolder = refreshFolder ?? [];
+        string? previousAction = refreshMessage;
+        refreshFolder = null;
+        refreshMessage = null;
 
         using var cancellation = new CancellationTokenSource();
         scanCancellation = cancellation;
         ClearResults();
-        ShowPath(target);
+        ShowPath(label);
         Drives.IsEnabled = FolderButton.IsEnabled = false;
         ScanButton.Content = "Остановить";
         ScanButton.ToolTip = "Остановить сканирование (Esc)";
-        Status.Text = $"Сканирование · {target}";
+        Status.Text = $"Сканирование · {label}";
         MapEmptyTitle.Text = "Идёт сканирование";
         MapEmptyDetail.Text = "Карту можно открыть после завершения или остановки.";
         EmptyRows.Text = "Обход файлов и папок…";
@@ -233,18 +268,31 @@ public partial class MainWindow : Window
 
         try
         {
-            var completed = await Task.Run(() => DiskScanner.Scan(target, progress, cancellation.Token));
+            if (linux is null && WslLocation.IsWslShare(target))
+                throw new IOException("Выберите конкретный дистрибутив WSL.");
+            ScanResult completed = linux is null
+                ? await Task.Run(() => DiskScanner.Scan(target, progress, cancellation.Token))
+                : await WslScanner.Scan(linux, progress, cancellation.Token);
             if (closing)
                 return;
             scanTimer.Stop();
             result = completed;
             ShowMetrics(completed.Progress);
             Elapsed.Text = FormatTime(completed.Progress.Elapsed);
-            string skips = completed.SkippedDirectories > 0 ? $"  ·  Пропущено папок: {completed.SkippedDirectories:N0}" : "";
+            string skips = completed.SkippedDirectories > 0 ? $"  ·  Пропущено: {completed.SkippedDirectories:N0}" : "";
             string links = completed.SkippedLinks > 0 ? $"  ·  Ссылок: {completed.SkippedLinks:N0}" : "";
-            Status.Text = (completed.Cancelled ? "Остановлено · Показаны частичные результаты" : "Сканирование завершено") + skips + links;
+            string mounts = completed.SkippedMounts > 0 ? $"  ·  Точки монтирования: {completed.SkippedMounts:N0}" : "";
+            string prefix = previousAction is null ? "" : previousAction + "  ·  ";
+            Status.Text = prefix + (completed.Cancelled ? "Остановлено · Показаны частичные результаты" : "Сканирование завершено") + skips + links + mounts;
             StatusDot.Fill = completed.Cancelled || completed.SkippedDirectories > 0 ? Brushes.Goldenrod : (Brush)FindResource("Accent");
-            await Navigate(completed.Root);
+            DiskItem folder = completed.Root;
+            foreach (string part in previousFolder)
+            {
+                if (folder.Children?.Find(item => item.IsDirectory && item.Name == part) is not { } child)
+                    break;
+                folder = child;
+            }
+            await Navigate(folder);
         }
         catch (Exception ex) when (ex is Win32Exception or IOException or ArgumentException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -479,38 +527,17 @@ public partial class MainWindow : Window
             Results.SelectedIndex = -1;
     }
 
-    private void ResultMenuOpened(object sender, RoutedEventArgs e)
-    {
-        var item = Results.SelectedItem as DiskItem;
-        EnterItem.IsEnabled = RevealItem.IsEnabled = CopyItem.IsEnabled = item is not null;
-        EnterItem.Header = item?.IsDirectory == false ? "Перейти в родительскую папку" : "Перейти в папку";
-    }
-
-    private async void ActivateSelected(object sender, RoutedEventArgs e)
-    {
-        if (Results.SelectedItem is not DiskItem item)
-            return;
-        if (item.IsDirectory)
-            await Navigate(item);
-        else if (item.Parent is { } parent)
-        {
-            await Navigate(parent);
-            if (current == parent)
-                await RefreshRows(item);
-        }
-    }
-
-    private void RevealSelected(object sender, RoutedEventArgs e)
-    {
-        if (Results.SelectedItem is DiskItem item)
-            Reveal(item);
-    }
-
     private void Reveal(DiskItem item)
     {
+        string? path = ExplorerPath(item);
+        if (path is null)
+        {
+            Status.Text = "Имя Linux содержит символы, которые Проводник не поддерживает.";
+            return;
+        }
         try
         {
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{item.FullPath}\"") { UseShellExecute = false })?.Dispose();
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = false })?.Dispose();
         }
         catch (Win32Exception ex)
         {
@@ -518,10 +545,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CopySelected(object sender, RoutedEventArgs e)
+    private void CopyPath(DiskItem item)
     {
-        if (Results.SelectedItem is not DiskItem item)
-            return;
         try
         {
             Clipboard.SetText(item.FullPath);

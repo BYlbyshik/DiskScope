@@ -34,6 +34,7 @@ public sealed class TreemapView : FrameworkElement
     private Cell? hovered;
 
     internal event Action<DiskItem, bool>? ItemClicked;
+    internal event Action<DiskItem>? ItemMenuRequested;
 
     internal DiskItem? Selected
     {
@@ -219,6 +220,16 @@ public sealed class TreemapView : FrameworkElement
         if (At(e.GetPosition(this))?.Tile.Item is not { } item)
             return;
         ItemClicked?.Invoke(item, e.ClickCount == 2);
+        e.Handled = true;
+    }
+
+    protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonUp(e);
+        if (At(e.GetPosition(this))?.Tile.Item is not { } item)
+            return;
+        Selected = item;
+        ItemMenuRequested?.Invoke(item);
         e.Handled = true;
     }
 

@@ -16,6 +16,27 @@ internal sealed class DiskItem(string name, DiskItem? parent, bool isDirectory, 
     public long Size { get; set; } = size;
     public string? ScanIssue { get; set; }
     public bool Scanned { get; set; }
+
+    public WslLocation? WslRoot { get; init; }
+    public WslLocation? LinuxLocation
+    {
+        get
+        {
+            DiskItem root = this;
+            while (root.Parent is { } parent)
+                root = parent;
+            return root.WslRoot;
+        }
+    }
+
+    public string[] RelativeParts()
+    {
+        var parts = new Stack<string>();
+        for (DiskItem part = this; part.Parent is not null; part = part.Parent)
+            parts.Push(part.Name);
+        return parts.ToArray();
+    }
+
     public string FullPath
     {
         get
@@ -23,8 +44,15 @@ internal sealed class DiskItem(string name, DiskItem? parent, bool isDirectory, 
             if (Parent is null)
                 return Name;
             var parts = new Stack<string>();
-            for (DiskItem? part = this; part is not null; part = part.Parent)
-                parts.Push(part.Name);
+            DiskItem root = this;
+            while (root.Parent is { } parent)
+            {
+                parts.Push(root.Name);
+                root = parent;
+            }
+            if (root.WslRoot is not null)
+                return root.Name.TrimEnd('/') + "/" + string.Join('/', parts);
+            parts.Push(root.Name);
             return Path.Combine(parts.ToArray());
         }
     }
@@ -32,7 +60,7 @@ internal sealed class DiskItem(string name, DiskItem? parent, bool isDirectory, 
     public string ShareText => Parent?.Size > 0 ? (Size / (double)Parent.Size).ToString("P1") : "—";
     public string Kind => IsDirectory ? ScanIssue ?? "Папка" : Extension is "" ? "Файл" : Extension.ToUpperInvariant();
     public string Glyph => IsDirectory ? "\uE8B7" : "\uE7C3";
-    public string Extension => Path.GetExtension(Name);
+    public string Extension => Name.LastIndexOf('.') is var dot && dot >= 0 && dot < Name.Length - 1 ? Name[dot..] : string.Empty;
 
     public void Add(DiskItem child) => (Children ??= []).Add(child);
 }
@@ -65,11 +93,58 @@ internal sealed record ScanProgress(long Bytes, long Files, long Directories, st
 
 internal sealed record ScanResult(
     DiskItem Root, DiskItem[] Largest, FileGroup[] Groups, ScanProgress Progress,
-    int SkippedDirectories, int SkippedLinks, bool Cancelled);
+    int SkippedDirectories, int SkippedLinks, bool Cancelled, int SkippedMounts = 0, VolumeSpace? Volume = null);
+
+
+internal sealed class FileIndex
+{
+    private const int LargestLimit = 500;
+    private readonly PriorityQueue<DiskItem, long> largest = new(LargestLimit);
+    private readonly Dictionary<string, (long Size, long Count)> extensions = new(StringComparer.OrdinalIgnoreCase);
+
+    public void Add(DiskItem file)
+    {
+        ref var group = ref CollectionsMarshal.GetValueRefOrAddDefault(extensions, file.Extension, out _);
+        group.Size += file.Size;
+        group.Count++;
+        if (largest.Count < LargestLimit)
+            largest.Enqueue(file, file.Size);
+        else
+            largest.EnqueueDequeue(file, file.Size);
+    }
+
+    public static (DiskItem[] Largest, FileGroup[] Groups) Summarize(IEnumerable<FileIndex> indexes)
+    {
+        var top = new PriorityQueue<DiskItem, long>(LargestLimit);
+        var allExtensions = new Dictionary<string, (long Size, long Count)>(StringComparer.OrdinalIgnoreCase);
+        foreach (FileIndex index in indexes)
+        {
+            foreach (var item in index.largest.UnorderedItems)
+            {
+                if (top.Count < LargestLimit)
+                    top.Enqueue(item.Element, item.Priority);
+                else
+                    top.EnqueueDequeue(item.Element, item.Priority);
+            }
+            foreach (var entry in index.extensions)
+            {
+                ref var group = ref CollectionsMarshal.GetValueRefOrAddDefault(allExtensions, entry.Key, out _);
+                group.Size += entry.Value.Size;
+                group.Count += entry.Value.Count;
+            }
+        }
+
+        var largest = top.UnorderedItems.Select(x => x.Element).OrderByDescending(x => x.Size)
+            .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        var groups = allExtensions.Select(x => new FileGroup(x.Key.Length == 0 ? "Без расширения" : x.Key.ToLowerInvariant(),
+            x.Value.Size, x.Value.Count)).OrderByDescending(x => x.Size)
+            .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        return (largest, groups);
+    }
+}
 
 internal static partial class DiskScanner
 {
-    private const int LargestLimit = 500;
     private const uint DirectoryAttribute = 0x10;
     private const uint ReparsePointAttribute = 0x400;
     private const uint ReparseNameSurrogate = 0x20000000;
@@ -83,8 +158,7 @@ internal static partial class DiskScanner
 
     private sealed class Worker
     {
-        public readonly PriorityQueue<DiskItem, long> Largest = new(LargestLimit);
-        public readonly Dictionary<string, (long Size, long Count)> Extensions = new(StringComparer.OrdinalIgnoreCase);
+        public readonly FileIndex Index = new();
         public long Bytes, Files, Directories;
         public int SkippedDirectories, SkippedLinks, Entries;
     }
@@ -170,22 +244,7 @@ internal static partial class DiskScanner
         }
 
         AggregateSizes(root);
-        var top = workers.SelectMany(worker => worker.Largest.UnorderedItems).Select(x => x.Element)
-            .OrderByDescending(x => x.Size).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
-            .Take(LargestLimit).ToArray();
-        var extensions = new Dictionary<string, (long Size, long Count)>(StringComparer.OrdinalIgnoreCase);
-        foreach (Worker worker in workers)
-        foreach (var entry in worker.Extensions)
-        {
-            ref var group = ref CollectionsMarshal.GetValueRefOrAddDefault(extensions, entry.Key, out _);
-            group.Size += entry.Value.Size;
-            group.Count += entry.Value.Count;
-        }
-
-        var groups = extensions.Select(x => new FileGroup(x.Key.Length == 0 ? "Без расширения" : x.Key.ToLowerInvariant(),
-            x.Value.Size, x.Value.Count)).OrderByDescending(x => x.Size)
-            .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToArray();
-
+        var (top, groups) = FileIndex.Summarize(workers.Select(worker => worker.Index));
         return new(root, top, groups, Snapshot(root.Name), workers.Sum(x => x.SkippedDirectories),
             workers.Sum(x => x.SkippedLinks), token.IsCancellationRequested);
     }
@@ -264,13 +323,7 @@ internal static partial class DiskScanner
             current.Size += size;
             worker.Bytes += size;
             worker.Files++;
-            ref var group = ref CollectionsMarshal.GetValueRefOrAddDefault(worker.Extensions, file.Extension, out _);
-            group.Size += size;
-            group.Count++;
-            if (worker.Largest.Count < LargestLimit)
-                worker.Largest.Enqueue(file, size);
-            else
-                worker.Largest.EnqueueDequeue(file, size);
+            worker.Index.Add(file);
         }
     }
 
