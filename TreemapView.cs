@@ -14,24 +14,36 @@ public sealed class TreemapView : FrameworkElement
 
     private sealed record Cell(Tile Tile, Rect Bounds);
 
+
+    private sealed record TileStyle(Brush Fill, Pen Edge, Brush Accent);
+
     private const int TileLimit = 96;
-    private static readonly Brush[] Palette = [
-        ColorBrush("#285B51"), ColorBrush("#304E70"), ColorBrush("#4A426D"), ColorBrush("#37596C"),
-        ColorBrush("#62485A"), ColorBrush("#375A42"), ColorBrush("#5F5035"), ColorBrush("#394F79"),
-        ColorBrush("#315E66"), ColorBrush("#5C465E"), ColorBrush("#435774"), ColorBrush("#535937")
+    private static readonly TileStyle[] Palette = [
+        Colors("#424C91", "#2B365F", "#BDC8FF"), Colors("#305A83", "#243951", "#B6DCFF"),
+        Colors("#63497C", "#45335F", "#E0C6FF"), Colors("#316D70", "#234950", "#B0F0E7"),
+        Colors("#714960", "#4A304D", "#F8BBD9"), Colors("#426C58", "#294A43", "#BAEED2"),
+        Colors("#79593F", "#4D3D3B", "#FAD1A5"), Colors("#3F61A0", "#2A3D68", "#CEDAFF"),
+        Colors("#345F8B", "#233F62", "#B9DCFA"), Colors("#594484", "#3B3159", "#DCD0FF"),
+        Colors("#6E4E76", "#433659", "#EDC8F6"), Colors("#546A56", "#3A4B43", "#D5EAC3")
     ];
-    private static readonly Brush RemainderBrush = ColorBrush("#303A45");
-    private static readonly Brush LabelBrush = ColorBrush("#F1F7FA");
-    private static readonly Brush SizeBrush = ColorBrush("#D3E3E9");
+    private static readonly TileStyle Remainder = Colors("#2E3A52", "#242D41", "#C0CADF");
+    private static readonly Brush LabelBrush = ColorBrush("#F6F7FF");
+    private static readonly Brush IconBackground = ColorBrush("#23E8ECFF");
     private static readonly Typeface LabelFont = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
     private static readonly Typeface SizeFont = new("Segoe UI");
-    private static readonly Pen SelectionPen = Outline("#A2F0D1", 2);
-    private static readonly Pen HoverPen = Outline("#EAF3F7", 1);
+    private static readonly Geometry FolderIcon = Icon("M 1.5,4.5 H 6.8 L 8.5,6.5 H 14.5 V 12.5 H 1.5 Z");
+    private static readonly Geometry FileIcon = Icon("M 3,1.5 H 9 L 13,5.5 V 14.5 H 3 Z M 9,1.5 V 5.5 H 13");
+    private static readonly Pen IconPen = Outline("#DAE2FF", 1.1);
+    private static readonly Pen SelectionPen = Outline("#DFE3FF", 2);
+    private static readonly Pen HoverPen = Outline("#BBCAFF", 1.4);
 
     private Tile[] tiles = [];
     private readonly List<Cell> cells = [];
     private DiskItem? selected;
     private Cell? hovered;
+    private DrawingGroup? cachedMap;
+    private double cachedDpi;
+    private double totalBytes;
 
     internal event Action<DiskItem, bool>? ItemClicked;
     internal event Action<DiskItem>? ItemMenuRequested;
@@ -89,6 +101,7 @@ public sealed class TreemapView : FrameworkElement
     private void Reflow()
     {
         cells.Clear();
+        cachedMap = null;
         hovered = null;
         ToolTip = null;
         Cursor = Cursors.Arrow;
@@ -101,7 +114,8 @@ public sealed class TreemapView : FrameworkElement
         }
 
         var remaining = new Rect(0, 0, width, height);
-        double scale = width * height / tiles.Sum(tile => (double)tile.Size);
+        totalBytes = tiles.Sum(tile => (double)tile.Size);
+        double scale = width * height / totalBytes;
         int first = 0;
         while (first < tiles.Length && remaining.Width > 0 && remaining.Height > 0)
         {
@@ -152,35 +166,96 @@ public sealed class TreemapView : FrameworkElement
         return Math.Max(largest * ratio * ratio, 1 / (smallest * ratio * ratio));
     }
 
+
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
+
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        if (cachedMap is null || dpi != cachedDpi)
+        {
+            cachedMap = BakeTiles(dpi);
+            cachedDpi = dpi;
+        }
+        dc.DrawDrawing(cachedMap);
 
         foreach (Cell cell in cells)
         {
-            Rect rect = cell.Bounds;
-            double padding = Math.Min(1.3, Math.Min(rect.Width, rect.Height) / 4);
-            rect.Inflate(-padding, -padding);
-            double corner = Math.Min(5, Math.Min(rect.Width, rect.Height) / 3);
-            Pen? border = cell.Tile.Item is not null && cell.Tile.Item == selected ? SelectionPen : cell == hovered ? HoverPen : null;
-            dc.DrawRoundedRectangle(TileBrush(cell.Tile), border, rect, corner, corner);
-
-            if (rect.Width < 42 || rect.Height < 24)
-                continue;
-
-            double inset = rect.Width > 120 ? 10 : 6;
-            double textWidth = rect.Width - 2 * inset;
-            var textPosition = new Point(rect.X + inset, rect.Y + Math.Min(inset, (rect.Height - 16) / 2));
-            DrawText(dc, cell.Tile.Name, textPosition, textWidth, LabelFont, LabelBrush, rect.Width > 145 ? 14 : 11, dpi);
-            if (rect.Height >= 46)
+            bool isSelected = cell.Tile.Item is not null && cell.Tile.Item == selected;
+            if (isSelected || cell == hovered)
             {
-                textPosition.Offset(0, 19);
-                DrawText(dc, ByteSize.Format(cell.Tile.Size), textPosition, textWidth, SizeFont, SizeBrush, 11, dpi);
+                Rect frame = Frame(cell.Bounds);
+                double radius = Corner(frame);
+                dc.DrawRoundedRectangle(null, isSelected ? SelectionPen : HoverPen, frame, radius, radius);
             }
         }
     }
+
+    private DrawingGroup BakeTiles(double dpi)
+    {
+        var drawing = new DrawingGroup();
+        var tileStyles = new Dictionary<(bool Directory, string Key), TileStyle>();
+        var taken = new bool[Palette.Length];
+        using (DrawingContext dc = drawing.Open())
+        {
+            foreach (Cell cell in cells)
+            {
+                Rect frame = Frame(cell.Bounds);
+                double radius = Corner(frame);
+                TileStyle style = StyleFor(cell.Tile, tileStyles, taken);
+                dc.DrawRoundedRectangle(style.Fill, style.Edge, frame, radius, radius);
+
+                if (frame.Width < 42 || frame.Height < 24)
+                    continue;
+
+                bool spacious = frame.Width >= 94 && frame.Height >= 85;
+                double inset = frame.Width > 113 ? 11 : 6;
+                double width = frame.Width - 2 * inset;
+                string name = cell.Tile.Name;
+                string amount = ByteSize.Format(cell.Tile.Size);
+                if (frame.Width >= 150 && frame.Height >= 95 && totalBytes > 0)
+                    amount += $"  ·  {(cell.Tile.Size / totalBytes):P0}";
+
+                if (spacious)
+                {
+                    if (cell.Tile.Item is { } item)
+                    {
+                        var chip = new Rect(frame.X + inset, frame.Y + inset, 25, 25);
+                        dc.DrawRoundedRectangle(IconBackground, null, chip, 7, 7);
+                        dc.PushTransform(new TranslateTransform(chip.X + 4.5, chip.Y + 4.5));
+                        dc.DrawGeometry(null, IconPen, item.IsDirectory ? FolderIcon : FileIcon);
+                        dc.Pop();
+                    }
+
+                    DrawText(dc, name, new(frame.X + inset, frame.Bottom - 48), width,
+                        LabelFont, LabelBrush, frame.Width >= 150 ? 17 : 14, dpi);
+                    DrawText(dc, amount, new(frame.X + inset, frame.Bottom - 24), width, SizeFont, style.Accent, 11, dpi);
+                }
+                else
+                {
+                    var position = new Point(frame.X + inset, frame.Y + Math.Min(inset, (frame.Height - 16) / 2));
+                    DrawText(dc, name, position, width, LabelFont, LabelBrush, frame.Width > 145 ? 14 : 11, dpi);
+                    if (frame.Height >= 43)
+                    {
+                        position.Offset(0, 18);
+                        DrawText(dc, amount, position, width, SizeFont, style.Accent, 11, dpi);
+                    }
+                }
+            }
+        }
+        drawing.Freeze();
+        return drawing;
+    }
+
+    private static Rect Frame(Rect bounds)
+    {
+        double gap = Math.Min(1.6, Math.Min(bounds.Width, bounds.Height) / 4);
+        bounds.Inflate(-gap, -gap);
+        return bounds;
+    }
+
+    private static double Corner(Rect frame) => Math.Min(8, Math.Min(frame.Width, frame.Height) / 3);
 
     private static void DrawText(DrawingContext dc, string label, Point position, double width, Typeface font,
         Brush brush, int fontSize, double dpi)
@@ -202,7 +277,7 @@ public sealed class TreemapView : FrameworkElement
             return;
         hovered = cell;
         Cursor = cell?.Tile.Item is null ? Cursors.Arrow : Cursors.Hand;
-        ToolTip = cell is null ? null : $"{cell.Tile.Name}  ·  {ByteSize.Format(cell.Tile.Size)}";
+        ToolTip = cell is null ? null : $"{cell.Tile.Name}  ·  {ByteSize.Format(cell.Tile.Size)}  ·  {(cell.Tile.Size / totalBytes):P1}";
         InvalidateVisual();
     }
 
@@ -235,15 +310,61 @@ public sealed class TreemapView : FrameworkElement
 
     private Cell? At(Point point) => cells.Find(cell => cell.Bounds.Contains(point));
 
-    private static Brush TileBrush(Tile tile)
+
+    internal static Brush StatisticsAccent(int rank) => Palette[rank % Palette.Length].Accent;
+
+    private static TileStyle StyleFor(Tile tile, Dictionary<(bool Directory, string Key), TileStyle> assigned,
+        bool[] taken)
     {
         if (tile.Item is not { } item)
-            return RemainderBrush;
-        ReadOnlySpan<char> category = item.IsDirectory ? item.Name : item.Extension;
+            return Remainder;
+
+        var key = (item.IsDirectory, item.IsDirectory ? item.Name : item.Extension.ToUpperInvariant());
+        if (assigned.TryGetValue(key, out TileStyle? style))
+            return style;
+
+        int start = PaletteIndex(key.Item2);
+        int color = start;
+        while (taken[color])
+        {
+            color = (color + 1) % Palette.Length;
+            if (color == start)
+                break;
+        }
+
+        taken[color] = true;
+        style = Palette[color];
+        assigned.Add(key, style);
+        return style;
+    }
+
+    private static Geometry Icon(string path)
+    {
+        Geometry geometry = Geometry.Parse(path);
+        geometry.Freeze();
+        return geometry;
+    }
+
+    private static int PaletteIndex(ReadOnlySpan<char> category)
+    {
         uint hash = 2166136261;
         foreach (char character in category)
             hash = unchecked((hash ^ char.ToUpperInvariant(character)) * 16777619);
-        return Palette[hash % Palette.Length];
+        return (int)(hash % Palette.Length);
+    }
+
+    private static TileStyle Colors(string top, string bottom, string accent)
+    {
+        Color topColor = (Color)ColorConverter.ConvertFromString(top);
+        Color bottomColor = (Color)ColorConverter.ConvertFromString(bottom);
+        Color accentColor = (Color)ColorConverter.ConvertFromString(accent);
+        var gradient = new LinearGradientBrush(topColor, bottomColor, new Point(0, 0), new Point(1, 1));
+        gradient.Freeze();
+        var edgeBrush = new SolidColorBrush(Color.FromArgb(78, accentColor.R, accentColor.G, accentColor.B));
+        edgeBrush.Freeze();
+        var edge = new Pen(edgeBrush, 1);
+        edge.Freeze();
+        return new(gradient, edge, ColorBrush(accent));
     }
 
     private static Brush ColorBrush(string value)

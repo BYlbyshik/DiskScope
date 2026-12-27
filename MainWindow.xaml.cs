@@ -160,6 +160,11 @@ public partial class MainWindow : Window
         if (string.Equals(targetPath, path, StringComparison.Ordinal))
             return;
         targetPath = path;
+        string source = WslLocation.Parse(path)?.DisplayPath ?? path;
+        string folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
+        ScopeLabel.Text = Drives.SelectedItem is DriveChoice drive && string.Equals(drive.Path, path, StringComparison.OrdinalIgnoreCase)
+            ? "" : folderName.Length == 0 ? source : folderName;
+        ScopeLabel.ToolTip = source;
         ClearResults();
         ShowPath(path);
         Status.Text = "Готов к сканированию";
@@ -175,12 +180,16 @@ public partial class MainWindow : Window
         PathLabel.ToolTip = path;
     }
 
-    private async Task RefreshVolume(string path)
+    private async Task RefreshVolume(string path, bool keepDisplayed = false)
     {
         int revision = ++volumeRevision;
-        VolumeFree.Text = "—";
-        VolumeUsage.Value = 0;
-        VolumeUsage.ToolTip = "Доля занятого места на диске";
+        if (!keepDisplayed)
+        {
+            VolumeFree.Text = "—";
+            VolumeUsage.Value = 0;
+            VolumeUsage.ToolTip = "Доля занятого места на диске";
+        }
+
 
         if (WslLocation.Parse(path) is { } location)
         {
@@ -310,7 +319,7 @@ public partial class MainWindow : Window
                 ScanButton.Content = "Сканировать";
                 ScanButton.ToolTip = "Начать сканирование (F5)";
                 UpdateCleanupSelection();
-                _ = RefreshVolume(target);
+                _ = RefreshVolume(target, keepDisplayed: true);
             }
         }
     }

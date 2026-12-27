@@ -1,13 +1,17 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace DiskScope;
 
 public partial class MainWindow
 {
     private sealed record CleanupFilter(string Label, CleanupKind? Kind = null);
-    private sealed record ExtensionBar(string Name, string Size, double Share);
+    private sealed record ExtensionBar(string Name, string Size, double Share, Brush Color)
+    {
+        public string Amount => $"{Size}  ·  {Share:P1}";
+    }
     private CleanupCandidate[]? cleanupCandidates;
     private CancellationTokenSource? cleanupSearch;
     private bool advancedMode;
@@ -23,9 +27,11 @@ public partial class MainWindow
         CleanupList.ContextMenu = CreateFileMenu(() => (CleanupList.SelectedItem as CleanupCandidate)?.Item);
     }
 
-    private async void ToggleAdvanced(object sender, RoutedEventArgs e)
+    private void OpenOverview(object sender, RoutedEventArgs e) => SetAdvancedMode(false);
+
+    private async void OpenCleanup(object sender, RoutedEventArgs e)
     {
-        SetAdvancedMode(!advancedMode);
+        SetAdvancedMode(true);
         if (advancedMode)
             await RefreshAdvanced();
     }
@@ -33,7 +39,8 @@ public partial class MainWindow
     private void SetAdvancedMode(bool enabled)
     {
         advancedMode = enabled;
-        ModeButton.Content = enabled ? "К карте" : "Расширенный режим";
+        OverviewButton.IsChecked = !enabled;
+        ModeButton.IsChecked = enabled;
         StandardView.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
         AdvancedView.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -62,8 +69,9 @@ public partial class MainWindow
         AdvancedTypes.Text = snapshot.Groups.Length.ToString("N0");
         AdvancedSkipped.Text = (snapshot.SkippedDirectories + snapshot.SkippedLinks + snapshot.SkippedMounts).ToString("N0");
         ExtensionChart.ItemsSource = snapshot.Groups.Take(8)
-            .Select(group => new ExtensionBar(group.Name, group.SizeText,
-                snapshot.Progress.Bytes > 0 ? group.Size / (double)snapshot.Progress.Bytes : 0)).ToArray();
+            .Select((group, rank) => new ExtensionBar(group.Name, group.SizeText,
+                snapshot.Progress.Bytes > 0 ? group.Size / (double)snapshot.Progress.Bytes : 0,
+                TreemapView.StatisticsAccent(rank))).ToArray();
 
         if (cleanupCandidates is null)
         {
@@ -119,7 +127,9 @@ public partial class MainWindow
         AdvancedReveal.IsEnabled = available && selection == 1;
         AdvancedDelete.IsEnabled = available;
         AdvancedTrash.IsEnabled = available && targetPath is { } target && CanRecycleTarget(target);
-        CleanupSelection.Text = selection == 0 ? "Выберите элементы для проверки" : $"Выбрано: {selection:N0}";
+        long selectedBytes = CleanupList.SelectedItems.Cast<CleanupCandidate>().Sum(candidate => candidate.Item.Size);
+        CleanupSelection.Text = selection == 0 ? "Выберите элементы" :
+            $"{selection:N0} выбрано · {ByteSize.Format(selectedBytes)}";
     }
 
     private async void CleanupGoTo(object sender, RoutedEventArgs e)

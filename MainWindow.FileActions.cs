@@ -51,7 +51,7 @@ public partial class MainWindow
         var copy = Command("Копировать путь", "\uE8C8");
         var trash = Command("В корзину…", "\uE74D");
         var delete = Command("Удалить навсегда…", "\uE711");
-        delete.Foreground = new SolidColorBrush(Color.FromRgb(255, 177, 172));
+        delete.Foreground = (Brush)FindResource("WarningInk");
         var divider = new Separator { Style = (Style)FindResource("FileMenuDivider") };
         foreach (object entry in new object[] { caption, go, reveal, copy, divider, trash, delete })
             menu.Items.Add(entry);
@@ -157,7 +157,7 @@ public partial class MainWindow
             return;
 
         fileActionInProgress = true;
-        Drives.IsEnabled = FolderButton.IsEnabled = ScanButton.IsEnabled = ModeButton.IsEnabled = false;
+        Drives.IsEnabled = FolderButton.IsEnabled = ScanButton.IsEnabled = ModeButton.IsEnabled = OverviewButton.IsEnabled = false;
         StandardView.IsEnabled = AdvancedView.IsEnabled = false;
         cleanupSearch?.Cancel();
         cleanupSearch = null;
@@ -241,7 +241,7 @@ public partial class MainWindow
             mapMenuItem = null;
             ShowMetrics(updated.Progress);
             if (targetPath is { } target && (volume is not null || snapshot.Root.WslRoot is null))
-                _ = RefreshVolume(target);
+                _ = RefreshVolume(target, keepDisplayed: true);
             if (removed.Count > 0 || uncertain.Count > 0)
             {
                 while (current?.Parent is { } parent && SnapshotUpdate.Includes(current, removed))
@@ -280,7 +280,7 @@ public partial class MainWindow
             fileActionInProgress = false;
             if (!closing)
             {
-                Drives.IsEnabled = FolderButton.IsEnabled = ScanButton.IsEnabled = ModeButton.IsEnabled = true;
+                Drives.IsEnabled = FolderButton.IsEnabled = ScanButton.IsEnabled = ModeButton.IsEnabled = OverviewButton.IsEnabled = true;
                 StandardView.IsEnabled = AdvancedView.IsEnabled = true;
                 UpdateCleanupSelection();
             }

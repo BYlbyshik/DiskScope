@@ -58,9 +58,9 @@ internal sealed class DiskItem(string name, DiskItem? parent, bool isDirectory, 
         }
     }
     public string SizeText => ByteSize.Format(Size);
-    public string ShareText => Parent?.Size > 0 ? (Size / (double)Parent.Size).ToString("P1") : "—";
+    public double Share => Parent?.Size > 0 ? Size / (double)Parent.Size : 0;
+    public string ShareText => Parent?.Size > 0 ? Share.ToString("P1") : "—";
     public string Kind => NeedsRefresh ? "Требуется проверка" : IsDirectory ? ScanIssue ?? "Папка" : Extension is "" ? "Файл" : Extension.ToUpperInvariant();
-    public string Glyph => IsDirectory ? "\uE8B7" : "\uE7C3";
     public string Extension => Name.LastIndexOf('.') is var dot && dot >= 0 && dot < Name.Length - 1 ? Name[dot..] : string.Empty;
 
     public void Add(DiskItem child) => (Children ??= []).Add(child);

@@ -4,6 +4,17 @@ internal enum CleanupKind { Temporary, Cache, Build, Logs }
 
 internal sealed record CleanupCandidate(DiskItem Item, CleanupKind Kind)
 {
+    public string Location
+    {
+        get
+        {
+            if (Item.Parent is not { Parent: not null } parent)
+                return "В корне сканирования";
+            string path = parent.FullPath;
+            return path.Length > 43 ? "…" + path[^42..] : path;
+        }
+    }
+
     public string Category => Kind switch
     {
         CleanupKind.Temporary => "Временные файлы",
