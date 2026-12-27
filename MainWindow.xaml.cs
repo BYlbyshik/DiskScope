@@ -33,6 +33,8 @@ public partial class MainWindow : Window
     private bool sortByName;
     private bool sortAscending;
     private int visibleRows;
+    private RowOrder? rowOrder;
+    private sealed record RowOrder(ScanResult Snapshot, DiskItem Folder, View View, bool ByName, bool Ascending, Array Items);
 
     public MainWindow()
     {
@@ -48,7 +50,9 @@ public partial class MainWindow : Window
         scanTimer.Tick += (_, _) => Elapsed.Text = FormatTime(scanClock.Elapsed);
         Map.ItemClicked += MapClicked;
         AttachFileMenus();
+        AttachAdvancedView();
         ready = true;
+        UpdateCleanupSelection();
         ScanButton.IsEnabled = false;
     }
 
@@ -126,6 +130,7 @@ public partial class MainWindow : Window
         filterTimer.Stop();
         scanTimer.Stop();
         scanCancellation?.Cancel();
+        cleanupSearch?.Cancel();
     }
 
     private void DriveChanged(object sender, SelectionChangedEventArgs e)
@@ -231,6 +236,7 @@ public partial class MainWindow : Window
         Status.Text = "Остановка сканирования…";
         ScanButton.IsEnabled = false;
         scanCancellation?.Cancel();
+        cleanupSearch?.Cancel();
     }
 
     private async Task Scan()
@@ -240,10 +246,6 @@ public partial class MainWindow : Window
 
         WslLocation? linux = WslLocation.Parse(target);
         string label = linux?.DisplayPath ?? target;
-        string[] previousFolder = refreshFolder ?? [];
-        string? previousAction = refreshMessage;
-        refreshFolder = null;
-        refreshMessage = null;
 
         using var cancellation = new CancellationTokenSource();
         scanCancellation = cancellation;
@@ -282,17 +284,10 @@ public partial class MainWindow : Window
             string skips = completed.SkippedDirectories > 0 ? $"  ·  Пропущено: {completed.SkippedDirectories:N0}" : "";
             string links = completed.SkippedLinks > 0 ? $"  ·  Ссылок: {completed.SkippedLinks:N0}" : "";
             string mounts = completed.SkippedMounts > 0 ? $"  ·  Точки монтирования: {completed.SkippedMounts:N0}" : "";
-            string prefix = previousAction is null ? "" : previousAction + "  ·  ";
-            Status.Text = prefix + (completed.Cancelled ? "Остановлено · Показаны частичные результаты" : "Сканирование завершено") + skips + links + mounts;
+            Status.Text = (completed.Cancelled ? "Остановлено · Показаны частичные результаты" : "Сканирование завершено") + skips + links + mounts;
             StatusDot.Fill = completed.Cancelled || completed.SkippedDirectories > 0 ? Brushes.Goldenrod : (Brush)FindResource("Accent");
-            DiskItem folder = completed.Root;
-            foreach (string part in previousFolder)
-            {
-                if (folder.Children?.Find(item => item.IsDirectory && item.Name == part) is not { } child)
-                    break;
-                folder = child;
-            }
-            await Navigate(folder);
+            await Navigate(completed.Root);
+            await RefreshAdvanced();
         }
         catch (Exception ex) when (ex is Win32Exception or IOException or ArgumentException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -314,6 +309,7 @@ public partial class MainWindow : Window
                 Drives.IsEnabled = FolderButton.IsEnabled = ScanButton.IsEnabled = true;
                 ScanButton.Content = "Сканировать";
                 ScanButton.ToolTip = "Начать сканирование (F5)";
+                UpdateCleanupSelection();
                 _ = RefreshVolume(target);
             }
         }
@@ -335,7 +331,10 @@ public partial class MainWindow : Window
         mapRevision++;
         filterTimer.Stop();
         result = null;
+        ClearAdvanced();
+        mapMenuItem = null;
         current = null;
+        rowOrder = null;
         Results.ItemsSource = null;
         SelectionInfo.Text = "";
         MetricBytes.Text = MetricFiles.Text = MetricDirectories.Text = "—";
@@ -353,28 +352,40 @@ public partial class MainWindow : Window
     private async Task Navigate(DiskItem folder)
     {
         current = folder;
-        int revision = ++mapRevision;
         if (ActiveView != View.Contents)
             ContentsTab.IsChecked = true;
         FilterBox.Clear();
         filterTimer.Stop();
         ShowPath(folder.FullPath);
+        await Task.WhenAll(RefreshRows(), RefreshMap(folder, result?.Root ?? folder));
+    }
+
+    private async Task RefreshMap(DiskItem folder, DiskItem root, bool keepPrevious = false)
+    {
+        int revision = ++mapRevision;
         UpButton.IsEnabled = RootButton.IsEnabled = folder.Parent is not null;
         MapTotal.Text = folder.SizeText;
-        Map.SetData([]);
-        MapEmpty.Visibility = Visibility.Collapsed;
-
-        Task updateList = RefreshRows();
-        TreemapView.Tile[] tiles = await Task.Run(() => TreemapView.CreateData(folder));
-        if (!closing && revision == mapRevision)
+        Map.Selected = null;
+        if (!keepPrevious)
         {
-            Map.SetData(tiles);
-            MapEmpty.Visibility = tiles.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            MapEmptyTitle.Text = folder.ScanIssue ?? "Нет данных для карты";
-            MapEmptyDetail.Text = folder.ScanIssue is null ? "В этой папке нет элементов с ненулевым размером." : "";
+            Map.SetData([]);
+            MapEmpty.Visibility = Visibility.Collapsed;
         }
-        await updateList;
+
+        TreemapView.Tile[] tiles = await Task.Run(() =>
+        {
+            lock (root)
+                return TreemapView.CreateData(folder);
+        });
+        if (closing || revision != mapRevision)
+            return;
+
+        Map.SetData(tiles);
+        MapEmpty.Visibility = tiles.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        MapEmptyTitle.Text = folder.ScanIssue ?? "Нет данных для карты";
+        MapEmptyDetail.Text = folder.ScanIssue is null ? "В этой папке нет элементов с ненулевым размером." : "";
     }
+
 
     private async Task RefreshRows(DiskItem? select = null)
     {
@@ -390,17 +401,34 @@ public partial class MainWindow : Window
         NameSort.Content = byName ? $"Имя {(ascending ? "↑" : "↓")}" : "Имя";
         SizeSort.Content = byName ? "Размер" : $"Размер {(ascending ? "↑" : "↓")}";
 
-        Array items = await Task.Run<Array>(() =>
+        RowOrder? cached = rowOrder;
+        var (ordered, items) = await Task.Run(() =>
         {
-            if (view == View.Types)
-                return FilterAndSort(completed.Groups, item => item.Name, item => item.Size, filter, byName, ascending);
-            IReadOnlyList<DiskItem> entries = view == View.Largest ? completed.Largest :
-                folder.Children as IReadOnlyList<DiskItem> ?? Array.Empty<DiskItem>();
-            return FilterAndSort(entries, item => item.Name, item => item.Size, filter, byName, ascending);
+            lock (completed.Root)
+            {
+                if (view == View.Types)
+                {
+                    var all = Matches(cached) && cached!.Items is FileGroup[] sorted ? sorted :
+                        SortItems(completed.Groups, item => item.Name, item => item.Size, byName, ascending);
+                    return ((Array)all, (Array)FilterItems(all, item => item.Name, filter));
+                }
+
+                IReadOnlyList<DiskItem> entries = view == View.Largest
+                    ? new ArraySegment<DiskItem>(completed.Largest, 0, Math.Min(completed.Largest.Length, FileIndex.VisibleLargest))
+                    : folder.Children as IReadOnlyList<DiskItem> ?? Array.Empty<DiskItem>();
+                var disks = Matches(cached) && cached!.Items is DiskItem[] sortedDisks ? sortedDisks :
+                    SortItems(entries, item => item.Name, item => item.Size, byName, ascending);
+                return ((Array)disks, (Array)FilterItems(disks, item => item.Name, filter));
+            }
         });
 
         if (closing || revision != rowsRevision)
             return;
+
+        rowOrder = new(completed, folder, view, byName, ascending, ordered);
+
+        bool Matches(RowOrder? order) => order is not null && ReferenceEquals(order.Snapshot, completed) &&
+            order.Folder == folder && order.View == view && order.ByName == byName && order.Ascending == ascending;
         visibleRows = items.Length;
         Results.ItemsSource = items;
         if (select is not null && Results.Items.Contains(select))
@@ -419,16 +447,17 @@ public partial class MainWindow : Window
         EmptyRows.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private static T[] FilterAndSort<T>(IReadOnlyList<T> entries, Func<T, string> name, Func<T, long> size,
-        string filter, bool byName, bool ascending)
+    private static T[] SortItems<T>(IReadOnlyList<T> entries, Func<T, string> name, Func<T, long> size,
+        bool byName, bool ascending)
     {
-        IEnumerable<T> matching = filter.Length == 0 ? entries :
-            entries.Where(item => name(item).Contains(filter, StringComparison.OrdinalIgnoreCase));
         var names = StringComparer.OrdinalIgnoreCase;
         if (byName)
-            return (ascending ? matching.OrderBy(name, names) : matching.OrderByDescending(name, names)).ToArray();
-        return (ascending ? matching.OrderBy(size) : matching.OrderByDescending(size)).ThenBy(name, names).ToArray();
+            return (ascending ? entries.OrderBy(name, names) : entries.OrderByDescending(name, names)).ToArray();
+        return (ascending ? entries.OrderBy(size) : entries.OrderByDescending(size)).ThenBy(name, names).ToArray();
     }
+
+    private static T[] FilterItems<T>(T[] ordered, Func<T, string> name, string filter) =>
+        filter.Length == 0 ? ordered : ordered.Where(item => name(item).Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
 
     private async void TabChanged(object sender, RoutedEventArgs e)
     {
@@ -564,7 +593,7 @@ public partial class MainWindow : Window
             await Scan();
         else if (e.Key == Key.Escape && scanCancellation is not null)
             StopScan();
-        else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+        else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control && !advancedMode)
         {
             FilterBox.Focus();
             FilterBox.SelectAll();

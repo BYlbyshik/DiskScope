@@ -73,11 +73,16 @@ def native_mount(fd, mounts):
     return current
 
 
+
+def report_volume(fd):
+    usage = os.fstatvfs(fd)
+    emit("v", usage.f_bfree * usage.f_frsize, usage.f_bavail * usage.f_frsize,
+         usage.f_blocks * usage.f_frsize)
+
+
 def walk(root_fd, root, allowed, excluded):
     device = os.fstat(root_fd).st_dev
-    statvfs = os.fstatvfs(root_fd)
-    emit("v", statvfs.f_bfree * statvfs.f_frsize, statvfs.f_bavail * statvfs.f_frsize,
-         statvfs.f_blocks * statvfs.f_frsize)
+    report_volume(root_fd)
     stack = [(root_fd, root, os.scandir(root_fd))]
     try:
         while stack:
@@ -204,7 +209,7 @@ def move_to_trash(parent_fd, name, target, allowed):
             raise
 
 
-def remove(root_fd, root, target, allowed, mounts, permanent, expected):
+def remove(root_fd, root, target, allowed, mounts, permanent, is_directory):
     if target == root or not under(target, root):
         raise ValueError("Удаление корня сканирования запрещено.")
     if any(under(path, target) for path, _ in mounts.values()):
@@ -223,7 +228,7 @@ def remove(root_fd, root, target, allowed, mounts, permanent, expected):
         entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if entry.st_dev != device or not (stat.S_ISDIR(entry.st_mode) or stat.S_ISREG(entry.st_mode)):
             raise ValueError("Элемент изменился или находится в другой файловой системе.")
-        if expected != "any" and (expected == "directory") != stat.S_ISDIR(entry.st_mode):
+        if is_directory != stat.S_ISDIR(entry.st_mode):
             raise ValueError("Тип элемента изменился после сканирования.")
         if not permanent:
             move_to_trash(fd, name, target, allowed)
@@ -245,8 +250,20 @@ def main():
         if operation == "scan":
             excluded = {path for key, (path, _) in mounts.items() if key != allowed and path != root}
             walk(fd, root, allowed, excluded)
+
+        elif operation == "batch":
+            for index, request in enumerate(json.load(sys.stdin)):
+                try:
+                    path = os.fsencode(request["Path"])
+                    remove(fd, root, path, allowed, mount_table(), arguments[0] == "delete", request["IsDirectory"])
+                except (OSError, ValueError, RecursionError) as error:
+                    emit("r", index, str(error))
+                else:
+                    emit("r", index, None)
+                sys.stdout.flush()
+            report_volume(fd)
         else:
-            remove(fd, root, os.fsencode(arguments[0]), allowed, mounts, operation == "delete", arguments[1])
+            raise ValueError("Неизвестная операция WSL.")
         emit("z")
     finally:
         os.close(fd)

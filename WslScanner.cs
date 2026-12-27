@@ -148,17 +148,54 @@ internal static class WslScanner
         return new(root, largest, groups, Snapshot(root.Name), skipped, links, token.IsCancellationRequested, mounts, volume);
     }
 
-    public static Task Remove(WslLocation root, string path, bool permanently, bool? isDirectory = null) =>
-        Run(root, [permanently ? "delete" : "trash", root.LinuxPath, path, isDirectory is null ? "any" : isDirectory.Value ? "directory" : "file"], null, CancellationToken.None);
 
-    private static async Task Run(WslLocation location, string[] arguments, Action<JsonElement>? handle, CancellationToken token)
+    public static async Task<VolumeSpace?> RemoveBatch(WslLocation root, IReadOnlyList<DiskItem> items,
+        bool permanently, Action<int, string?> report)
+    {
+        VolumeSpace? volume = null;
+        string request = JsonSerializer.Serialize(items.Select(item => new
+        {
+            Path = item.FullPath[(root.Distribution.Length + 1)..],
+            IsDirectory = item.IsDirectory
+        }));
+        await Run(root, ["batch", root.LinuxPath, permanently ? "delete" : "trash"], message =>
+        {
+            switch (message[0].GetString())
+            {
+                case "r":
+                    report(message[1].GetInt32(), message[2].GetString());
+                    break;
+                case "v":
+                    volume = new(message[1].GetInt64(), message[2].GetInt64(), message[3].GetInt64());
+                    break;
+            }
+        }, CancellationToken.None, request).ConfigureAwait(false);
+        return volume;
+    }
+
+    private static async Task SendInput(Process process, string request)
+    {
+        using StreamWriter writer = process.StandardInput;
+        try
+        {
+            await writer.WriteAsync(request).ConfigureAwait(false);
+            await writer.FlushAsync().ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            // The worker's exit code and stderr explain an early failure.
+        }
+    }
+
+    private static async Task Run(WslLocation location, string[] arguments, Action<JsonElement>? handle, CancellationToken token, string? input = null)
     {
         if (token.IsCancellationRequested)
             return;
 
         using var process = Start(["--distribution", location.Distribution, "--exec",
-            "python3", "-I", "-X", "utf8", "-c", WorkerCode.Value, .. arguments]);
+            "python3", "-I", "-X", "utf8", "-c", WorkerCode.Value, .. arguments], input is not null);
         Task<string> stderr = process.StandardError.ReadToEndAsync();
+        Task stdin = input is null ? Task.CompletedTask : SendInput(process, input);
         using var cancellation = token.Register(() =>
         {
             try
@@ -204,6 +241,7 @@ internal static class WslScanner
         }
 
         await process.WaitForExitAsync().ConfigureAwait(false);
+        await stdin.ConfigureAwait(false);
         string error = (await stderr.ConfigureAwait(false)).Replace("\0", "").Trim();
         if (token.IsCancellationRequested)
             return;
@@ -215,12 +253,14 @@ internal static class WslScanner
         }
     }
 
-    private static Process Start(string[] arguments)
+    private static Process Start(string[] arguments, bool redirectInput = false)
     {
         var start = new ProcessStartInfo(WslExecutable)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardInput = redirectInput,
+            StandardInputEncoding = redirectInput ? new UTF8Encoding(false) : null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,

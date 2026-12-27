@@ -16,6 +16,7 @@ internal sealed class DiskItem(string name, DiskItem? parent, bool isDirectory, 
     public long Size { get; set; } = size;
     public string? ScanIssue { get; set; }
     public bool Scanned { get; set; }
+    public bool NeedsRefresh { get; set; }
 
     public WslLocation? WslRoot { get; init; }
     public WslLocation? LinuxLocation
@@ -58,7 +59,7 @@ internal sealed class DiskItem(string name, DiskItem? parent, bool isDirectory, 
     }
     public string SizeText => ByteSize.Format(Size);
     public string ShareText => Parent?.Size > 0 ? (Size / (double)Parent.Size).ToString("P1") : "—";
-    public string Kind => IsDirectory ? ScanIssue ?? "Папка" : Extension is "" ? "Файл" : Extension.ToUpperInvariant();
+    public string Kind => NeedsRefresh ? "Требуется проверка" : IsDirectory ? ScanIssue ?? "Папка" : Extension is "" ? "Файл" : Extension.ToUpperInvariant();
     public string Glyph => IsDirectory ? "\uE8B7" : "\uE7C3";
     public string Extension => Name.LastIndexOf('.') is var dot && dot >= 0 && dot < Name.Length - 1 ? Name[dot..] : string.Empty;
 
@@ -98,9 +99,12 @@ internal sealed record ScanResult(
 
 internal sealed class FileIndex
 {
-    private const int LargestLimit = 500;
+    public const int VisibleLargest = 500;
+    public const int LargestLimit = 2048;
     private readonly PriorityQueue<DiskItem, long> largest = new(LargestLimit);
     private readonly Dictionary<string, (long Size, long Count)> extensions = new(StringComparer.OrdinalIgnoreCase);
+
+    public static string GroupName(string extension) => extension.Length == 0 ? "Без расширения" : extension.ToLowerInvariant();
 
     public void Add(DiskItem file)
     {
@@ -136,7 +140,7 @@ internal sealed class FileIndex
 
         var largest = top.UnorderedItems.Select(x => x.Element).OrderByDescending(x => x.Size)
             .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToArray();
-        var groups = allExtensions.Select(x => new FileGroup(x.Key.Length == 0 ? "Без расширения" : x.Key.ToLowerInvariant(),
+        var groups = allExtensions.Select(x => new FileGroup(GroupName(x.Key),
             x.Value.Size, x.Value.Count)).OrderByDescending(x => x.Size)
             .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToArray();
         return (largest, groups);

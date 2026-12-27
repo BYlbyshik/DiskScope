@@ -9,8 +9,30 @@ internal static class WindowsFileActions
     {
         if (item.LinuxLocation is not null)
             return true;
-        string? volume = Path.GetPathRoot(item.FullPath);
+        return HasRecycleBin(item.FullPath);
+    }
+
+    public static bool HasRecycleBin(string path)
+    {
+        string? volume = Path.GetPathRoot(path);
         return volume is { Length: 3 } && new DriveInfo(volume).DriveType == DriveType.Fixed;
+    }
+
+    public static bool IsMissing(DiskItem item)
+    {
+        try
+        {
+            _ = File.GetAttributes(item.FullPath);
+            return false;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     public static void Remove(DiskItem item, bool permanently)
