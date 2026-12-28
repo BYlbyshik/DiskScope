@@ -1,44 +1,55 @@
 # DiskScope
 
-DiskScope — анализатор дискового пространства для Windows с интерактивной картой файлов и папок.
+DiskScope maps disk usage on Windows. The larger a block on the interactive map, the more space its files and folders take up. You can scan an entire drive, a single directory, or a Linux distribution running under WSL.
 
-## Запуск
+**[Download DiskScope for Windows x64](https://github.com/BYlbyshik/DiskScope/releases/latest/download/DiskScope.exe)** · [Scan WSL files](#scan-wsl-files) · [Build from source](#build-from-source)
 
-1. Скачайте [DiskScope.exe](https://github.com/BYlbyshik/DiskScope/releases/latest/download/DiskScope.exe).
-2. Запустите EXE на Windows x64 с установленным [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0).
-3. В режиме **Обзор** выберите диск и нажмите **Сканировать** или нажмите **Папка…**.
+## Run your first scan
 
-Двойной щелчок по папке на карте или в списке открывает её содержимое. Во вкладках **Крупные файлы** и **Типы** видны крупнейшие файлы и размеры по расширениям. Правый щелчок даёт доступ к Проводнику и копированию пути. Остановка сохраняет частичные результаты текущего обхода.
+1. Install the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) if it is missing, then run `DiskScope.exe`.
+2. In **Overview** (`Обзор`), select a drive and choose **Scan** (`Сканировать`). To scan one directory, choose **Folder…** (`Папка…`).
+3. Double-click a folder on the map or in the list to explore it. Right-click an item to open it in File Explorer or copy its path.
 
-Карта и таблица показывают логические размеры файлов. Жёсткие ссылки считаются отдельно. Свободное место на диске берётся из Windows.
+Stop a scan at any time to inspect the results collected so far. **Large files** (`Крупные файлы`) ranks individual files by size. **Types** (`Типы`) groups their sizes by extension.
 
-## Диски WSL
+### What the sizes mean
 
-Выберите в списке **WSL · Ubuntu** (или другой установленный дистрибутив) и нажмите **Сканировать**. Для сканирования отдельной папки Linux можно выбрать её в сетевом пути дистрибутива, например \\\\wsl.localhost\Ubuntu\home.
+The map and table report logical file sizes. DiskScope counts each hard link separately and reads the drive's free space from Windows. As a result, the sizes on the map may add up to a different total than the space in use on the drive.
 
-Сканирование выполняется внутри дистрибутива и требует Python 3. Приложение показывает дерево файлов Linux, пропускает символические ссылки и останавливается на границах вложенных точек монтирования. Windows-диски наподобие /mnt/c и сетевые файловые системы исключены. Подключённый том с Linux-файловой системой можно выбрать отдельной папкой.
+## Scan WSL files
 
-## Удаление
+Select **WSL · Ubuntu** or another installed distribution and choose **Scan**. To scan part of the Linux filesystem, browse to a folder such as `\\wsl.localhost\Ubuntu\home`.
 
-По правому щелчку в списке или по блоку карты доступны **В корзину…** и **Удалить навсегда…**. Приложение показывает путь перед операцией. После удаления обновляются только затронутые результаты, включая размеры родительских папок, карту и статистику. В WSL перемещение использует корзину Linux на той же файловой системе. Удаление в WSL останавливается у границы точки монтирования.
+The scan runs inside the selected distribution and requires Python 3. DiskScope displays the Linux directory tree, skips symbolic links, and stops at nested mount points. It excludes Windows drives such as `/mnt/c` and network filesystems. To scan a mounted Linux volume, select its directory separately.
 
-## Расширенный режим
+## Delete files and folders
 
-После сканирования переключитесь с **Обзора** на **Очистку**. В нём видны доли места по расширениям, средний размер файла и число пропущенных объектов. Список кандидатов собирается по известным именам папок и типам файлов: временные файлы, кэши, результаты сборки, зависимости и журналы.
+Right-click an item in the list or on the map. Choose **Move to Recycle Bin…** (`В корзину…`) or **Delete permanently…** (`Удалить навсегда…`). Review the displayed path before confirming.
 
-Используйте фильтр по категории и Ctrl или Shift для выбора нескольких элементов. Кнопка **К элементу** показывает файл или папку в обзоре, а кнопки удаления применяются ко всей выделенной группе после подтверждения.
+DiskScope updates the affected entries, parent folder sizes, map, and statistics without rescanning the entire drive. In WSL, it uses the Linux trash on the same filesystem and stops at mount points during deletion.
 
-## Сборка
+## Review cleanup candidates
 
-Для сборки нужен .NET 8 SDK или новее. Из корня репозитория выполните:
+After a scan, switch from **Overview** (`Обзор`) to **Cleanup** (`Очистка`). This view shows the share of space used by each extension, the average file size, and the number of skipped items.
 
-    dotnet publish DiskScope.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None
+DiskScope uses folder names and file types to suggest candidates such as temporary files, caches, build outputs, dependencies, and logs. Review each selection before deleting it.
 
+- Filter by category. Hold **Ctrl** or **Shift** to select multiple items.
+- Choose **Go to item** (`К элементу`) to inspect the file or folder in Overview.
+- When you confirm a deletion, it applies to the entire selection.
+
+## Build from source
+
+Use the .NET 8 SDK or later. Run this command from the repository root.
+
+```powershell
+dotnet publish DiskScope.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None
+```
 
 ---
 
-## 🥔 [Бульба · каталог приложений](https://github.com/BYlbyshik/Bulba-Launcher)
+## 🥔 [Bulba Launcher](https://github.com/BYlbyshik/Bulba-Launcher)
 
-**[Скачать для Windows](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest/download/Bulba-Launcher.exe) · [Скачать для Android](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest/download/Bulba-Launcher.apk)**
+**[Download for Windows](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest/download/Bulba-Launcher.exe) · [Download for Android](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest/download/Bulba-Launcher.apk)**
 
-Устанавливайте и обновляйте приложения BYlbyshik из одного каталога. Отдельные загрузки по-прежнему доступны в релизах этого проекта.
+Browse, install and update BYlbyshik apps from one catalog. Each app also remains available on its own release page.
