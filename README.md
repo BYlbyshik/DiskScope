@@ -33,3 +33,12 @@ DiskScope — анализатор дискового пространства �
 Для сборки нужен .NET 8 SDK или новее. Из корня репозитория выполните:
 
     dotnet publish DiskScope.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None
+
+
+---
+
+## 🥔 [Бульба · каталог приложений](https://github.com/BYlbyshik/Bulba-Launcher)
+
+**[Скачать для Windows](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest/download/Bulba-Launcher.exe) · [Скачать для Android](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest/download/Bulba-Launcher.apk)**
+
+Устанавливайте и обновляйте приложения BYlbyshik из одного каталога. Отдельные загрузки по-прежнему доступны в релизах этого проекта.
